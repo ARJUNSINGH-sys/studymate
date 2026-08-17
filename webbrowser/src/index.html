@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Cluster Demo</title>
+  <meta name="description" content="A premium web platform where autonomous agents form a cluster and collaboratively train a tiny transformer model.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="header">
+    <h1>Agent Cluster Playground</h1>
+  </header>
+  <main class="container">
+    <section id="dashboard" class="dashboard">
+      <!-- Agent cards will be injected here -->
+    </section>
+    <section id="controls" class="controls">
+      <button id="startBtn" class="btn primary">Start Training</button>
+      <button id="stopBtn" class="btn secondary">Stop Training</button>
+    </section>
+    <section id="chart" class="chart">
+      <canvas id="lossChart"></canvas>
+    </section>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</body>
+</html>
