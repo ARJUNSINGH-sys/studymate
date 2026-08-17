@@ -1,17 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Tldraw } from 'tldraw';
+import { Tldraw, Editor } from 'tldraw';
+import { DefaultColorStyle, DefaultSizeStyle } from '@tldraw/editor';
 import 'tldraw/tldraw.css';
 import { 
   Plus, ZoomIn, ZoomOut, RotateCcw, Maximize2, Minimize2, X, Move,
   Bot, FileText, Clock, Calculator, Video, Sparkles, Trash2,
   Code, HelpCircle, Compass, Target, AlertTriangle, Send, Book, FileCheck, Presentation, Globe, Image as ImageIcon, ExternalLink,
-  Layers, Award, BookmarkPlus, Zap, ShieldCheck, FileCode, ChevronRight, ArrowLeft
+  Layers, Award, BookmarkPlus, Zap, ShieldCheck, FileCode, ChevronRight, ArrowLeft,
+  ChevronUp, ChevronDown, Palette, Type, Paintbrush, ArrowUp, ArrowDown, Lock, Unlock, GripVertical
 } from 'lucide-react';
 import type { Question, Subsection, Subject, Chapter, ChatMessage, ChapterExamQuestion, ExamSubmission } from '../types';
 import { AmphiAITutor } from './AmphiAITutor';
 import { FlexibleTimer } from './FlexibleTimer';
 import { RichContentRenderer } from './RichContentRenderer';
 import { ExamSimulator } from './ExamSimulator';
+import { AmphiWidgetShapeUtil } from './AmphiWidgetShape';
 
 export interface WidgetInstance {
   id: string;
@@ -139,6 +142,141 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
   const [zoomScale, setZoomScale] = useState<number>(1.0);
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const panStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [editor, setEditor] = useState<Editor | null>(null);
+
+  // 3 Dropdown Boxes palette state (Tool, Color, Size)
+  const [activeTool, setActiveTool] = useState<string>('select');
+  const [activeColor, setActiveColor] = useState<string>('black');
+  const [activeSize, setActiveSize] = useState<string>('s');
+
+  const handleSelectTool = (tool: string) => {
+    setActiveTool(tool);
+    if (editor) {
+      if (tool === 'geo-rect') {
+        editor.setCurrentTool('geo');
+      } else {
+        editor.setCurrentTool(tool as any);
+      }
+    }
+  };
+
+  const handleSelectColor = (color: string) => {
+    setActiveColor(color);
+    if (editor) {
+      editor.setStyleForNextShapes(DefaultColorStyle, color as any);
+    }
+  };
+
+  const handleSelectSize = (size: string) => {
+    setActiveSize(size);
+    if (editor) {
+      editor.setStyleForNextShapes(DefaultSizeStyle, size as any);
+    }
+  };
+
+  // Helper for safe camera panning in Tldraw
+  const panCamera = (ed: Editor | null, dx: number, dy: number) => {
+    if (!ed) return;
+    try {
+      const cam = ed.getCamera();
+      ed.setCamera({ x: cam.x + dx, y: cam.y + dy, z: cam.z });
+    } catch (err) {
+      console.error('Camera pan error:', err);
+    }
+  };
+
+  // Keyboard Arrow Key Navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) {
+        return;
+      }
+      const step = 90;
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setPanY((prev) => prev + step);
+        panCamera(editor, 0, step);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setPanY((prev) => prev - step);
+        panCamera(editor, 0, -step);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setPanX((prev) => prev + step);
+        panCamera(editor, step, 0);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setPanX((prev) => prev - step);
+        panCamera(editor, -step, 0);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [editor]);
+
+  // Canvas Scroll Lock state (Lock ON by default: intercepts page scrolling to isolate canvas)
+  const [isScrollLocked, setIsScrollLocked] = useState<boolean>(true);
+
+  // Non-passive wheel event interceptor to guarantee page scroll locking
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handlePassiveWheel = (e: WheelEvent) => {
+      if (isScrollLocked) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', handlePassiveWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handlePassiveWheel);
+  }, [isScrollLocked]);
+
+  // Dynamic Truly Infinite Canvas Range Calculation
+  const scrollTrackRef = useRef<HTMLDivElement>(null);
+  const currentMaxRange = Math.max(5000, Math.abs(panY) * 2);
+  const minPanY = -currentMaxRange;
+  const maxPanY = currentMaxRange;
+  const panRange = maxPanY - minPanY;
+  const scrollThumbPercent = Math.max(0, Math.min(88, ((maxPanY - panY) / panRange) * 100));
+
+  const handleScrollTrackClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!scrollTrackRef.current) return;
+    const rect = scrollTrackRef.current.getBoundingClientRect();
+    const clickY = e.clientY - rect.top;
+    const ratio = clickY / rect.height;
+    const targetPanY = maxPanY - ratio * panRange;
+    const diff = targetPanY - panY;
+    setPanY(targetPanY);
+    panCamera(editor, 0, diff);
+  };
+
+  // Draggable Floating UI Docks State
+  const [dockPos, setDockPos] = useState<{ x: number; y: number }>({ x: 70, y: 12 });
+  const [palettePos, setPalettePos] = useState<{ x: number; y: number } | null>(null);
+  const [bottomBarPos, setBottomBarPos] = useState<{ x: number; y: number } | null>(null);
+  const [scrollbarPos, setScrollbarPos] = useState<{ x: number; y: number }>({ x: 12, y: 70 });
+
+  const [draggingDock, setDraggingDock] = useState<'dock' | 'palette' | 'bottom' | 'scrollbar' | null>(null);
+  const dockDragOffset = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const handleDockDragStart = (dock: 'dock' | 'palette' | 'bottom' | 'scrollbar', e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setDraggingDock(dock);
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const curPos = 
+      dock === 'dock' ? dockPos :
+      dock === 'scrollbar' ? scrollbarPos :
+      dock === 'palette' ? (palettePos || { x: rect.width - 370, y: 12 }) :
+      (bottomBarPos || { x: rect.width / 2 - 320, y: rect.height - 65 });
+
+    dockDragOffset.current = {
+      x: e.clientX - rect.left - curPos.x,
+      y: e.clientY - rect.top - curPos.y,
+    };
+  };
+
 
   // Default NoteWise / Amphi Card Layout
   const defaultWidgets: WidgetInstance[] = [
@@ -228,6 +366,7 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
 
   const [showAddMenu, setShowAddMenu] = useState<boolean>(false);
   const [showAiToolsMenu, setShowAiToolsMenu] = useState<boolean>(false);
+  const [showStudyCardsMenu, setShowStudyCardsMenu] = useState<boolean>(false);
 
   // Scratchpad State
   const [boardNotes, setBoardNotes] = useState('');
@@ -473,6 +612,13 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
             return w;
           })
         );
+      } else if (draggingDock) {
+        const newX = Math.max(0, Math.min(rect.width - 60, e.clientX - rect.left - dockDragOffset.current.x));
+        const newY = Math.max(0, Math.min(rect.height - 40, e.clientY - rect.top - dockDragOffset.current.y));
+        if (draggingDock === 'dock') setDockPos({ x: newX, y: newY });
+        else if (draggingDock === 'palette') setPalettePos({ x: newX, y: newY });
+        else if (draggingDock === 'bottom') setBottomBarPos({ x: newX, y: newY });
+        else if (draggingDock === 'scrollbar') setScrollbarPos({ x: newX, y: newY });
       }
     };
 
@@ -480,9 +626,10 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
       setIsPanning(false);
       setDraggingWidgetId(null);
       setResizingWidgetId(null);
+      setDraggingDock(null);
     };
 
-    if (isPanning || draggingWidgetId || resizingWidgetId) {
+    if (isPanning || draggingWidgetId || resizingWidgetId || draggingDock) {
       window.addEventListener('mousemove', handleGlobalMouseMove);
       window.addEventListener('mouseup', handleGlobalMouseUp);
     }
@@ -491,7 +638,7 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
       window.removeEventListener('mousemove', handleGlobalMouseMove);
       window.removeEventListener('mouseup', handleGlobalMouseUp);
     };
-  }, [isPanning, draggingWidgetId, resizingWidgetId, panX, panY, zoomScale]);
+  }, [isPanning, draggingWidgetId, resizingWidgetId, draggingDock, panX, panY, zoomScale]);
 
   // Canvas Mouse Pan Controls
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
@@ -506,6 +653,13 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
       e.preventDefault();
       const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
       setZoomScale((prev) => Math.min(2.0, Math.max(0.4, prev * zoomFactor)));
+    } else {
+      e.preventDefault();
+      const deltaX = e.deltaX;
+      const deltaY = e.deltaY;
+      setPanX((prev) => prev - deltaX);
+      setPanY((prev) => prev - deltaY);
+      panCamera(editor, -deltaX, -deltaY);
     }
   };
 
@@ -567,6 +721,21 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
         h: defaultH,
       };
       setWidgets((prev) => [...prev, newCard]);
+      if (editor) {
+        const center = editor.getViewportPageBounds().center;
+        editor.createShape({
+          type: 'amphiWidget',
+          x: center.x - defaultW / 2,
+          y: center.y - defaultH / 2,
+          props: {
+            widgetType: type,
+            widgetTitle: title,
+            w: defaultW,
+            h: defaultH,
+            size: 's',
+          }
+        });
+      }
       onShowToast(`Opened '${title}' Card on Board!`, '✨');
     }
     setShowAddMenu(false);
@@ -578,214 +747,464 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
       data-canvas-bg="true"
       onMouseDown={handleCanvasMouseDown}
       onWheel={handleWheel}
-      className="relative w-full h-[85vh] min-h-[720px] bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl select-none cursor-grab active:cursor-grabbing bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:24px_24px]"
+      className="relative w-full h-screen bg-slate-950 overflow-hidden flex flex-col select-none cursor-grab active:cursor-grabbing"
     >
-      {/* TLDRAW Drawing Canvas Background Layer */}
-      <div className="absolute inset-0 z-0" style={{ pointerEvents: 'auto' }}>
-        <Tldraw
-          persistenceKey={`studymate_tldraw_${subsectionId || subjectId || 'default'}`}
-        />
-      </div>
-
-      {/* Image Preview Modal */}
-      {previewModalImg && (
-        <div className="fixed inset-0 z-[100] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-6" onClick={() => setPreviewModalImg(null)}>
-          <div className="relative max-w-4xl max-h-[85vh] bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden p-2 shadow-2xl">
-            <img src={previewModalImg} alt="Screenshot Preview" className="max-w-full max-h-[80vh] object-contain rounded-xl" />
-            <button onClick={() => setPreviewModalImg(null)} className="absolute top-4 right-4 p-2 bg-slate-950/80 hover:bg-slate-800 text-white rounded-full">
-              <X className="w-5 h-5" />
+      {/* Unified Single Top Header Bar */}
+      <header className="relative flex-none h-14 bg-slate-900/95 border-b border-slate-800 px-4 flex items-center justify-between z-50 backdrop-blur-xl shadow-lg gap-3 whitespace-nowrap">
+        
+        {/* LEFT SECTION: Back, Subsection, Study Cards & AI Tools */}
+        <div className="flex items-center gap-2 shrink-0">
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="px-2.5 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs font-bold rounded-xl transition flex items-center gap-1 cursor-pointer shrink-0"
+              title="Return to Dashboard"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-indigo-400" /> Back
             </button>
+          )}
+
+          {subject && subject.chapters && (
+            <select
+              value={selectedSub?.id || ''}
+              onChange={(e) => {
+                const subId = e.target.value;
+                let foundSub: Subsection | null = null;
+                subject.chapters?.forEach(ch => {
+                  ch.topics?.forEach(top => {
+                    top.subsections?.forEach(sub => {
+                      if (sub.id === subId) foundSub = sub;
+                    });
+                  });
+                });
+                if (foundSub && onOpenSubsection) onOpenSubsection(foundSub);
+              }}
+              className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500 max-w-[170px] truncate shrink-0 cursor-pointer"
+            >
+              <option value="" disabled>-- Select Subsection --</option>
+              {(() => {
+                const options: any[] = [];
+                subject.chapters?.forEach(ch => {
+                  ch.topics?.forEach(top => {
+                    top.subsections?.forEach(sub => {
+                      options.push(
+                        <option key={sub.id} value={sub.id}>
+                          {ch.name} ➔ {sub.name}
+                        </option>
+                      );
+                    });
+                  });
+                });
+                return options;
+              })()}
+            </select>
+          )}
+
+          {/* Study Navigation Cards Dropdown */}
+          <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowStudyCardsMenu((prev) => !prev);
+              }}
+              className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Study Cards ▾</span>
+            </button>
+
+            {showStudyCardsMenu && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute left-0 top-11 w-56 bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-[100]"
+              >
+                <button
+                  onClick={() => { setShowStudyCardsMenu(false); handleTogglePageCard('syllabus', '🌳 Syllabus Tree Navigation', 580, 520); }}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Layers className="w-4 h-4 text-indigo-400" /> Syllabus Tree Card
+                </button>
+                <button
+                  onClick={() => { setShowStudyCardsMenu(false); handleTogglePageCard('classroom', '🤖 AI Tutor Classroom Stream', 540, 560); }}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-purple-300 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-4 h-4 text-purple-400" /> AI Classroom Chat Card
+                </button>
+                <button
+                  onClick={() => { setShowStudyCardsMenu(false); handleTogglePageCard('exam', '🏆 DeepSeek Chapter Exam Simulator', 620, 560); }}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Award className="w-4 h-4 text-amber-400" /> Chapter Exam Card
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* AI Tools & Resources Dropdown */}
+          <div className="relative shrink-0" onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAiToolsMenu((prev) => !prev);
+              }}
+              className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-purple-200" />
+              <span>AI Tools ▾</span>
+            </button>
+
+            {showAiToolsMenu && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute left-0 top-11 w-56 bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-[100]"
+              >
+                {onWeaveWebContext && (
+                  <button
+                    onClick={() => { setShowAiToolsMenu(false); onWeaveWebContext(); }}
+                    disabled={weavingWeb}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Globe className="w-4 h-4 text-emerald-400" />
+                    {weavingWeb ? 'Weaving Web...' : 'AI Weave Web Context'}
+                  </button>
+                )}
+                {onGenerateSyllabus && (
+                  <button
+                    onClick={() => { setShowAiToolsMenu(false); onGenerateSyllabus(); }}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-indigo-400" /> AI Generate Syllabus
+                  </button>
+                )}
+                {onAuditSyllabus && (
+                  <button
+                    onClick={() => { setShowAiToolsMenu(false); onAuditSyllabus(); }}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-purple-400" /> AI Audit Syllabus
+                  </button>
+                )}
+                {onOpenCheatSheet && (
+                  <button
+                    onClick={() => { setShowAiToolsMenu(false); onOpenCheatSheet(); }}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileCode className="w-4 h-4 text-blue-400" /> AI Cheat Sheet
+                  </button>
+                )}
+                {onOpenIngestUrl && (
+                  <button
+                    onClick={() => { setShowAiToolsMenu(false); onOpenIngestUrl(); }}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer border-t border-slate-800 pt-2 mt-1"
+                  >
+                    <Zap className="w-4 h-4 text-amber-400" /> Ingest Web / Video URL
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
-      )}
 
-      {/* NoteWise / Amphi Floating Top-Left Control Dock */}
-      <div className="absolute top-4 left-4 z-40 flex flex-wrap items-center gap-2 bg-slate-900/95 border border-slate-800 backdrop-blur-xl px-3.5 py-2 rounded-2xl shadow-2xl">
-        {onBack && (
-          <button
-            onClick={onBack}
-            className="px-2.5 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs font-bold rounded-xl transition flex items-center gap-1 cursor-pointer"
-            title="Return to Dashboard"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-indigo-400" /> Back
-          </button>
-        )}
-        {/* Subsection Selector Dropdown */}
-        {subject && subject.chapters && (
-          <select
-            value={selectedSub?.id || ''}
-            onChange={(e) => {
-              const subId = e.target.value;
-              let foundSub: Subsection | null = null;
-              subject.chapters?.forEach(ch => {
-                ch.topics?.forEach(top => {
-                  top.subsections?.forEach(sub => {
-                    if (sub.id === subId) foundSub = sub;
-                  });
-                });
-              });
-              if (foundSub && onOpenSubsection) onOpenSubsection(foundSub);
-            }}
-            className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white font-bold focus:outline-none focus:border-indigo-500 max-w-xs"
-          >
-            <option value="" disabled>-- Select Subsection --</option>
-            {(() => {
-              const options: any[] = [];
-              subject.chapters?.forEach(ch => {
-                ch.topics?.forEach(top => {
-                  top.subsections?.forEach(sub => {
-                    options.push(
-                      <option key={sub.id} value={sub.id}>
-                        {ch.name} ➔ {sub.name}
-                      </option>
-                    );
-                  });
-                });
-              });
-              return options;
-            })()}
-          </select>
-        )}
-
-        {/* Feature Toggle Icons (Top-Left Dock) */}
-        <div className="flex items-center gap-1 border-l border-slate-800 pl-2">
-          <button
-            onClick={() => handleTogglePageCard('syllabus', '🌳 Syllabus Tree Navigation', 580, 520)}
-            className="px-2.5 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-            title="Open Syllabus Tree Card"
-          >
-            <Layers className="w-4 h-4 text-indigo-400" /> Syllabus Tree
-          </button>
-
-          <button
-            onClick={() => handleTogglePageCard('classroom', '🤖 AI Tutor Classroom Stream', 540, 560)}
-            className="px-2.5 py-1.5 bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-            title="Open AI Classroom Chat Card"
-          >
-            <Bot className="w-4 h-4 text-purple-400" /> AI Classroom
-          </button>
-
-          <button
-            onClick={() => handleTogglePageCard('exam', '🏆 DeepSeek Chapter Exam Simulator', 620, 560)}
-            className="px-2.5 py-1.5 bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/30 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-            title="Open Chapter Exam Simulator Card"
-          >
-            <Award className="w-4 h-4 text-amber-400" /> Chapter Exams
-          </button>
-        </div>
-
-        {/* AI Tools & Resources Dropdown */}
-        <div className="relative border-l border-slate-800 pl-2">
-          <button
-            onClick={() => setShowAiToolsMenu(!showAiToolsMenu)}
-            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-md"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-            <span>AI Tools ▾</span>
-          </button>
-
-          {showAiToolsMenu && (
-            <div className="absolute left-0 top-9 w-56 bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-50">
-              {onWeaveWebContext && (
-                <button
-                  onClick={() => { setShowAiToolsMenu(false); onWeaveWebContext(); }}
-                  disabled={weavingWeb}
-                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Globe className="w-4 h-4 text-emerald-400" />
-                  {weavingWeb ? 'Weaving Web...' : 'AI Weave Web Context'}
-                </button>
-              )}
-              {onGenerateSyllabus && (
-                <button
-                  onClick={() => { setShowAiToolsMenu(false); onGenerateSyllabus(); }}
-                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4 text-indigo-400" /> AI Generate Syllabus
-                </button>
-              )}
-              {onAuditSyllabus && (
-                <button
-                  onClick={() => { setShowAiToolsMenu(false); onAuditSyllabus(); }}
-                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4 text-purple-400" /> AI Audit Syllabus
-                </button>
-              )}
-              {onOpenCheatSheet && (
-                <button
-                  onClick={() => { setShowAiToolsMenu(false); onOpenCheatSheet(); }}
-                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <FileCode className="w-4 h-4 text-blue-400" /> AI Cheat Sheet
-                </button>
-              )}
-              {onOpenIngestUrl && (
-                <button
-                  onClick={() => { setShowAiToolsMenu(false); onOpenIngestUrl(); }}
-                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer border-t border-slate-800 pt-2 mt-1"
-                >
-                  <Zap className="w-4 h-4 text-amber-400" /> Ingest Web / Video URL
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Infinite Canvas Container Transform Layer */}
-      <div
-        data-canvas-bg="true"
-        style={{
-          transform: `translate(${panX}px, ${panY}px) scale(${zoomScale})`,
-          transformOrigin: '0 0',
-        }}
-        className="absolute inset-0 transition-transform duration-75 ease-out"
-      >
-        {/* Render Floating Widget & Page Cards */}
-        {widgets.map((w) => (
-          <div
-            key={w.id}
-            style={{
-              position: 'absolute',
-              left: `${w.x}px`,
-              top: `${w.y}px`,
-              width: `${w.w}px`,
-              height: w.minimized ? 'auto' : `${w.h}px`,
-            }}
-            className="bg-slate-900/95 border border-slate-800 rounded-2xl backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden group hover:border-indigo-500/50 transition-colors"
-          >
-            {/* Card Header */}
-            <div
-              onMouseDown={(e) => handleWidgetHeaderMouseDown(e, w)}
-              className="flex items-center justify-between px-3.5 py-2.5 bg-slate-950/80 border-b border-slate-800/80 cursor-grab active:cursor-grabbing hover:bg-slate-850 transition-colors shrink-0"
+        {/* CENTER SECTION: 3 Drawing Controls Dropdowns (Tool, Color, Size) */}
+        <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 px-3 py-1 rounded-xl shrink-0">
+          <div className="flex items-center gap-1.5">
+            <Paintbrush className="w-3.5 h-3.5 text-indigo-400" />
+            <select
+              value={activeTool}
+              onChange={(e) => handleSelectTool(e.target.value)}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white font-semibold focus:outline-none cursor-pointer"
+              title="Tool / Shape"
             >
-              <div className="flex items-center gap-2">
-                <Move className="w-3.5 h-3.5 text-indigo-400" />
-                <span className="font-bold text-xs text-slate-100">{w.title}</span>
-              </div>
+              <option value="select">🖐️ Select Pointer</option>
+              <option value="draw">✏️ Draw Pen</option>
+              <option value="eraser">🧹 Eraser</option>
+              <option value="text">📝 Text Note</option>
+              <option value="geo-rect">⬜ Rectangle</option>
+              <option value="arrow">➡️ Arrow</option>
+              <option value="laser">🪄 Laser Pointer</option>
+            </select>
+          </div>
 
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => toggleMinimizeWidget(w.id)}
-                  className="p-1 text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800 cursor-pointer"
-                >
-                  {w.minimized ? <Maximize2 className="w-3 h-3" /> : <Minimize2 className="w-3 h-3" />}
-                </button>
-                <button
-                  onClick={() => handleCloseWidget(w.id)}
-                  className="p-1 text-slate-400 hover:text-red-400 rounded hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
+          <div className="flex items-center gap-1.5 border-l border-slate-800 pl-2">
+            <Palette className="w-3.5 h-3.5 text-purple-400" />
+            <select
+              value={activeColor}
+              onChange={(e) => handleSelectColor(e.target.value)}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white font-semibold focus:outline-none cursor-pointer"
+              title="Color Palette"
+            >
+              <option value="black">🖤 Black</option>
+              <option value="blue">🟦 Blue</option>
+              <option value="green">🟩 Green</option>
+              <option value="red">🟥 Red</option>
+              <option value="yellow">🟨 Yellow</option>
+              <option value="violet">🟪 Violet</option>
+              <option value="orange">🟧 Orange</option>
+              <option value="grey">🩶 Grey</option>
+              <option value="white">🤍 White</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5 border-l border-slate-800 pl-2">
+            <Type className="w-3.5 h-3.5 text-emerald-400" />
+            <select
+              value={activeSize}
+              onChange={(e) => handleSelectSize(e.target.value)}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white font-semibold focus:outline-none cursor-pointer"
+              title="Size / Thickness"
+            >
+              <option value="s">Small (S)</option>
+              <option value="m">Medium (M)</option>
+              <option value="l">Large (L)</option>
+              <option value="xl">Extra Large (XL)</option>
+            </select>
+          </div>
+        </div>
+
+        {/* RIGHT SECTION: Canvas Arrow Navigation, Zoom, Add Page Dropdown */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 bg-slate-950/80 border border-slate-800 px-2 py-1 rounded-xl">
+            <button
+              onClick={() => { setPanX((prev) => prev + 90); panCamera(editor, 90, 0); }}
+              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Pan Left (ArrowLeft)"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <div className="flex flex-col gap-0.5">
+              <button
+                onClick={() => { setPanY((prev) => prev + 90); panCamera(editor, 0, 90); }}
+                className="p-0.5 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Pan Up (ArrowUp)"
+              >
+                <ArrowUp className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => { setPanY((prev) => prev - 90); panCamera(editor, 0, -90); }}
+                className="p-0.5 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Pan Down (ArrowDown)"
+              >
+                <ArrowDown className="w-3 h-3" />
+              </button>
             </div>
+            <button
+              onClick={() => { setPanX((prev) => prev - 90); panCamera(editor, -90, 0); }}
+              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Pan Right (ArrowRight)"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
 
-            {/* Card Content Body */}
-            {!w.minimized && (
-              <div className="p-4 flex-1 overflow-y-auto bg-slate-900/50 flex flex-col">
-                {/* SPECIAL CARD A: Syllabus Tree Card */}
-                {w.type === 'syllabus' && (
+            <div className="h-4 border-l border-slate-800 mx-1" />
+
+            <button
+              onClick={() => setZoomScale((z) => Math.max(0.4, z - 0.1))}
+              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 cursor-pointer"
+              title="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-xs font-mono font-bold text-indigo-400 px-1">
+              {Math.round(zoomScale * 100)}%
+            </span>
+            <button
+              onClick={() => setZoomScale((z) => Math.min(2.0, z + 0.1))}
+              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 cursor-pointer"
+              title="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => {
+                setPanX(0);
+                setPanY(0);
+                setZoomScale(1.0);
+              }}
+              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 cursor-pointer"
+              title="Reset View"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* "+ Add Page or Widget" Dropdown Button */}
+          <div className="relative" onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAddMenu((prev) => !prev);
+              }}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <Plus className="w-4 h-4" /> Add Page or Widget
+            </button>
+
+            {showAddMenu && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute right-0 top-11 w-64 bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-[100]"
+              >
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">In-Page Cards</div>
+                <button
+                  onClick={() => handleTogglePageCard('theory', '📄 Theory & Concepts Page', 580, 520)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 text-indigo-400" /> Theory & Concepts Document
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('hands_on', '💻 Hands-On Lab Page', 580, 480)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Code className="w-4 h-4 text-purple-400" /> Hands-On Code Lab
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('resource', '📚 Multimodal Resource Library', 460, 420)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Book className="w-4 h-4 text-emerald-400" /> Books, PDFs & PPT Resources
+                </button>
+                <button
+                  onClick={() => {
+                    const url = prompt('Enter Image / Screenshot URL:');
+                    if (url) handleAddImageCard(url);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4 text-purple-400" /> Image / Screenshot Viewer
+                </button>
+
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1 border-t border-slate-800 mt-1 pt-1.5">Amphi Widgets</div>
+                <button
+                  onClick={() => handleTogglePageCard('syllabus', '🌳 Syllabus Tree Navigation', 580, 520)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Layers className="w-4 h-4 text-indigo-400" /> Syllabus Tree Navigation
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('classroom', '🤖 AI Tutor Classroom Stream', 540, 560)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-4 h-4 text-purple-400" /> AI Classroom Stream
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('exam', '🏆 DeepSeek Chapter Exam Simulator', 620, 560)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Award className="w-4 h-4 text-amber-400" /> Chapter Exam Simulator
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('tutor', '🤖 Amphi AI Tutor Workspace', 460, 560)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-4 h-4 text-purple-400" /> AI Tutor Persona Workspace
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('notes', '📝 Scratchpad & Canvas Notes', 440, 420)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 text-indigo-400" /> Scratchpad Notes
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('timer', '⏱️ Flexible Timer Suite', 460, 360)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Clock className="w-4 h-4 text-emerald-400" /> Stopwatch & Timer Suite
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('calc', '🧮 Math Calculator', 380, 360)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Calculator className="w-4 h-4 text-amber-400" /> Math Calculator
+                </button>
+                <button
+                  onClick={() => handleTogglePageCard('youtube', '🎥 Dynamic YouTube Player', 440, 380)}
+                  className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
+                >
+                  <Video className="w-4 h-4 text-red-400" /> YouTube Lecture Player
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* MAIN CANVAS BODY AREA */}
+      <div className="flex-1 relative w-full h-full bg-slate-950 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:24px_24px] overflow-hidden">
+        {/* TLDRAW Drawing Canvas Background Layer */}
+        <div className="absolute inset-0 z-0" style={{ pointerEvents: 'auto' }}>
+          <Tldraw
+            className="w-full h-full"
+            shapeUtils={[AmphiWidgetShapeUtil]}
+            persistenceKey={`studymate_tldraw_${subsectionId || subjectId || 'default'}`}
+            onMount={setEditor}
+          />
+        </div>
+
+        {/* Infinite Canvas Container Transform Layer */}
+        <div
+          data-canvas-bg="true"
+          style={{
+            pointerEvents: 'none',
+            transform: `translate(${panX}px, ${panY}px) scale(${zoomScale})`,
+            transformOrigin: '0 0',
+          }}
+          className="absolute inset-0 transition-transform duration-75 ease-out"
+        >
+          {/* Render Floating Widget & Page Cards */}
+          {widgets.map((w) => (
+            <div
+              key={w.id}
+              style={{
+                pointerEvents: 'auto',
+                position: 'absolute',
+                left: `${w.x}px`,
+                top: `${w.y}px`,
+                width: `${w.w}px`,
+                height: w.minimized ? '42px' : `${w.h}px`,
+                zIndex: draggingWidgetId === w.id ? 30 : 10,
+              }}
+              className="bg-slate-900/95 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden backdrop-blur-xl transition-shadow duration-200 hover:shadow-indigo-500/10"
+            >
+              {/* Card Header Bar */}
+              <div
+                onMouseDown={(e) => handleWidgetHeaderMouseDown(e, w)}
+                className="flex-none h-10 px-3 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between cursor-move text-slate-300 select-none"
+              >
+                <div className="flex items-center gap-2">
+                  <Move className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="text-xs font-bold truncate max-w-[280px]">{w.title}</span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => toggleMinimizeWidget(w.id)}
+                    className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                    title={w.minimized ? 'Maximize' : 'Minimize'}
+                  >
+                    {w.minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                  </button>
+
+                  <button
+                    onClick={() => handleCloseWidget(w.id)}
+                    className="p-1 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 rounded transition-colors cursor-pointer"
+                    title="Close Card"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Card Body */}
+              {!w.minimized && (
+                <div className="flex-1 p-3.5 overflow-auto relative text-slate-200">
+                  {/* SPECIAL CARD A: Syllabus Tree Card */}
+                  {w.type === 'syllabus' && (
                   <div className="flex flex-col gap-3 h-full">
                     <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                       <span className="text-xs font-extrabold text-indigo-400 flex items-center gap-1">
@@ -1369,166 +1788,9 @@ export const AmphiInfiniteBoard: React.FC<AmphiInfiniteBoardProps> = ({
           </div>
         ))}
       </div>
-
-      {/* Canvas Controls & Page Selector Floating Bottom Bar */}
-      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 border border-slate-800 backdrop-blur-xl px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-3">
-        {/* Page Cards Chips */}
-        <div className="flex items-center gap-1.5 border-r border-slate-800 pr-3">
-          <button
-            onClick={() => handleTogglePageCard('theory', '📄 Theory & Concepts Page', 580, 520)}
-            className="px-2.5 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1"
-          >
-            <FileText className="w-3.5 h-3.5 text-indigo-400" /> Theory Page
-          </button>
-          <button
-            onClick={() => handleTogglePageCard('hands_on', '💻 Hands-On Lab Page', 580, 480)}
-            className="px-2.5 py-1 bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1"
-          >
-            <Code className="w-3.5 h-3.5 text-purple-400" /> Hands-On Lab
-          </button>
-          <button
-            onClick={() => handleTogglePageCard('resource', '📚 Multimodal Resource Library', 460, 420)}
-            className="px-2.5 py-1 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1"
-          >
-            <Book className="w-3.5 h-3.5 text-emerald-400" /> Resources
-          </button>
-          <button
-            onClick={() => {
-              const url = prompt('Enter Image / Screenshot URL:');
-              if (url) handleAddImageCard(url);
-            }}
-            className="px-2.5 py-1 bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-purple-400" /> Screenshot
-          </button>
-        </div>
-
-        {/* Zoom Controls */}
-        <div className="flex items-center gap-1 border-r border-slate-800 pr-3">
-          <button
-            onClick={() => setZoomScale((z) => Math.max(0.4, z - 0.1))}
-            className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800 cursor-pointer"
-            title="Zoom Out"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <span className="text-xs font-mono font-bold text-indigo-400 w-10 text-center">
-            {Math.round(zoomScale * 100)}%
-          </span>
-          <button
-            onClick={() => setZoomScale((z) => Math.min(2.0, z + 0.1))}
-            className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800 cursor-pointer"
-            title="Zoom In"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => {
-              setPanX(0);
-              setPanY(0);
-              setZoomScale(1.0);
-            }}
-            className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800 cursor-pointer ml-1"
-            title="Reset Canvas View"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* "+ Add Widget" Dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setShowAddMenu(!showAddMenu)}
-            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-md"
-          >
-            <Plus className="w-4 h-4" /> Add Page or Widget
-          </button>
-
-          {showAddMenu && (
-            <div className="absolute bottom-10 right-0 w-64 bg-slate-900 border border-slate-800 rounded-2xl p-2 shadow-2xl flex flex-col gap-1 z-50">
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">In-Page Cards</div>
-              <button
-                onClick={() => handleTogglePageCard('theory', '📄 Theory & Concepts Page', 580, 520)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <FileText className="w-4 h-4 text-indigo-400" /> Theory & Concepts Document
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('hands_on', '💻 Hands-On Lab Page', 580, 480)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Code className="w-4 h-4 text-purple-400" /> Hands-On Code Lab
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('resource', '📚 Multimodal Resource Library', 460, 420)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Book className="w-4 h-4 text-emerald-400" /> Books, PDFs & PPT Resources
-              </button>
-
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1 border-t border-slate-800 mt-1 pt-1.5">Amphi Widgets</div>
-              <button
-                onClick={() => handleTogglePageCard('syllabus', '🌳 Syllabus Tree Navigation', 580, 520)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Layers className="w-4 h-4 text-indigo-400" /> Syllabus Tree Navigation
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('classroom', '🤖 AI Tutor Classroom Stream', 540, 560)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Bot className="w-4 h-4 text-purple-400" /> AI Classroom Stream
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('exam', '🏆 DeepSeek Chapter Exam Simulator', 620, 560)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Award className="w-4 h-4 text-amber-400" /> Chapter Exam Simulator
-              </button>
-              <button
-                onClick={() => {
-                  const url = prompt('Enter Image / Screenshot URL:');
-                  if (url) handleAddImageCard(url);
-                }}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <ImageIcon className="w-4 h-4 text-purple-400" /> Image / Screenshot Viewer
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('tutor', '🤖 Amphi AI Tutor Workspace', 460, 560)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Bot className="w-4 h-4 text-purple-400" /> AI Tutor Persona Workspace
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('notes', '📝 Scratchpad & Canvas Notes', 440, 420)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <FileText className="w-4 h-4 text-indigo-400" /> Scratchpad Notes
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('timer', '⏱️ Flexible Timer Suite', 460, 360)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Clock className="w-4 h-4 text-emerald-400" /> Stopwatch & Timer Suite
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('calc', '🧮 Math Calculator', 380, 360)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Calculator className="w-4 h-4 text-amber-400" /> Math Calculator
-              </button>
-              <button
-                onClick={() => handleTogglePageCard('youtube', '🎥 Dynamic YouTube Player', 440, 380)}
-                className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 rounded-xl flex items-center gap-2 cursor-pointer"
-              >
-                <Video className="w-4 h-4 text-red-400" /> YouTube Lecture Player
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
     </div>
-  );
+  </div>
+);
 };
+
 export default AmphiInfiniteBoard;

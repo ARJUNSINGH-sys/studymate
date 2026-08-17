@@ -68,8 +68,10 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex flex-col">
-      {/* Navbar Shell */}
-      <Navbar currentView={currentView} setCurrentView={setCurrentView} />
+      {/* Navbar Shell (Hidden on subject-detail canvas view to give full header space) */}
+      {currentView !== 'subject-detail' && (
+        <Navbar currentView={currentView} setCurrentView={setCurrentView} />
+      )}
 
       {/* Subject Detail — Full-screen canvas (outside constrained main) */}
       {currentView === 'subject-detail' && activeSubjectId && (
