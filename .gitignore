@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+studymate.db
+node_modules/
+dist/
+.DS_Store
